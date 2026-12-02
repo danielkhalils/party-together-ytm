@@ -126,6 +126,8 @@ const MAX_CHAT_MESSAGES = 50;
 const MAX_CHAT_CHARACTERS = 300;
 const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_LENGTH = 12000;
+const MAX_GIF_AVATAR_FILE_BYTES = 180 * 1024;
+const MAX_GIF_AVATAR_DATA_LENGTH = 250000;
 const PRESENCE_HEARTBEAT_MS = 15000;
 const PRESENCE_TIMEOUT_MS = 45000;
 const CHAT_REACTIONS = ['👍', '❤️', '😂', '🔥', '🎉', '👏', '🎵'];
@@ -1119,6 +1121,42 @@ function normalizeTenorGifUrl(rawUrl) {
   return null;
 }
 
+function isGifFile(file) {
+  return Boolean(file && (file.type === 'image/gif' || /\.gif$/i.test(file.name || '')));
+}
+
+function isGifAvatar(value) {
+  return typeof value === 'string' && value.startsWith('data:image/gif');
+}
+
+function isAvatarDataWithinLimit(value) {
+  const str = String(value || '');
+  if (!str.startsWith('data:image/')) return true;
+  if (str.startsWith('data:image/gif')) return str.length <= MAX_GIF_AVATAR_DATA_LENGTH;
+  return str.length <= MAX_AVATAR_DATA_LENGTH;
+}
+
+function readGifAvatarDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > MAX_GIF_AVATAR_FILE_BYTES) {
+      return reject(new Error('Para manter o GIF animado fluido na party, o arquivo deve ter até 180 KB.'));
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result.startsWith('data:image/gif')) {
+        return reject(new Error('Não foi possível ler este arquivo GIF.'));
+      }
+      if (result.length > MAX_GIF_AVATAR_DATA_LENGTH) {
+        return reject(new Error('O GIF ficou grande demais para sincronizar na party (máx. 180 KB).'));
+      }
+      resolve(result);
+    };
+    reader.onerror = () => reject(new Error('Não foi possível abrir este arquivo GIF.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 function compressAvatarImage(file) {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
@@ -1745,6 +1783,8 @@ export default function App() {
   const [isEditingModalOpen, setIsEditingModalOpen] = useState(false);
   const [editingModalFocus, setEditingModalFocus] = useState('room'); // 'room' | 'name'
   const [editingNameInput, setEditingNameInput] = useState('');
+  const [editingAvatarInput, setEditingAvatarInput] = useState('');
+  const [editingAvatarError, setEditingAvatarError] = useState('');
   const [editingRoomNameInput, setEditingRoomNameInput] = useState('');
   const [editingRoomDescriptionInput, setEditingRoomDescriptionInput] = useState('');
   const [showPollCreator, setShowPollCreator] = useState(false);
@@ -1753,6 +1793,7 @@ export default function App() {
   const [roomIconInput, setRoomIconInput] = useState(() => getRandomCuteAvatar('party_room_' + Math.random().toString(36).substring(2, 8)));
   const roomIconFileInputRef = useRef(null);
   const editRoomIconFileInputRef = useRef(null);
+  const editUserAvatarFileInputRef = useRef(null);
   const [skipCountdownSeconds, setSkipCountdownSeconds] = useState(0);
 
   const rememberUserName = useCallback((nameToRemember) => {
@@ -2498,6 +2539,20 @@ export default function App() {
       if (!action.userId || !action.newName) return;
       const renamedRoom = applyUserRenameToRoom(currentRoom, action.userId, action.newName, action.oldName || '');
       broadcastRoomState(renamedRoom);
+    } else if (action.type === 'UPDATE_AVATAR') {
+      if (!action.userId || !action.avatar) return;
+      if (!isAvatarDataWithinLimit(action.avatar)) return;
+      const nextMembers = (currentRoom.members || []).map((m) =>
+        m.id === action.userId ? { ...m, avatar: action.avatar } : m
+      );
+      const nextHistory = (currentRoom.memberHistory || []).map((m) =>
+        m.id === action.userId ? { ...m, avatar: action.avatar } : m
+      );
+      broadcastRoomState({
+        ...currentRoom,
+        members: nextMembers,
+        memberHistory: nextHistory
+      });
     } else if (action.type === 'RENAME_ROOM') {
       const cleanName = action.newName ? String(action.newName).trim().slice(0, 50) : currentRoom.roomName;
       const nextIcon = action.newIcon !== undefined ? action.newIcon : currentRoom.roomIcon;
@@ -2537,7 +2592,7 @@ export default function App() {
         namesHistory: mergedNames,
         isHost: action.member.id === currentRoom.hostId,
         lastSeen: Date.now(),
-        avatar: String(action.member.avatar || '').startsWith('data:image/') && action.member.avatar.length > MAX_AVATAR_DATA_LENGTH
+        avatar: !isAvatarDataWithinLimit(action.member.avatar)
           ? getRandomCuteAvatar(cleanJoinName || action.member.id)
           : (action.member.avatar || previousProfile?.avatar),
         color: previousProfile?.color || getAvailableChatColor(members)
@@ -4453,20 +4508,26 @@ export default function App() {
     handleHostProcessGuestAction({ type: 'CLEAR_CHAT', senderId: userId });
   };
 
-  const handleAvatarFileChange = async (event) => {
+  const handleAvatarFileChange = async (event, onAvatarProcessed = handleAvatarChange) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setErrorMsg('Escolha um arquivo de imagem válido.');
-      return;
-    }
-    if (file.size > MAX_AVATAR_FILE_BYTES) {
-      setErrorMsg('A imagem original deve ter até 5 MB.');
+    const isGif = isGifFile(file);
+    if (!file.type.startsWith('image/') && !isGif) {
+      setErrorMsg('Escolha um arquivo de imagem ou GIF válido.');
       return;
     }
     try {
-      handleAvatarChange(await compressAvatarImage(file));
+      if (isGif) {
+        const gifDataUrl = await readGifAvatarDataUrl(file);
+        onAvatarProcessed(gifDataUrl);
+      } else {
+        if (file.size > MAX_AVATAR_FILE_BYTES) {
+          setErrorMsg('A imagem original deve ter até 5 MB.');
+          return;
+        }
+        onAvatarProcessed(await compressAvatarImage(file));
+      }
       setErrorMsg('');
     } catch (error) {
       setErrorMsg(error.message || 'Não foi possível usar essa imagem.');
@@ -4820,10 +4881,13 @@ export default function App() {
     }
   };
 
-  // Alteração de apelido e/ou dados da party (nome e ícone) em tempo real
+  // Alteração de apelido, foto/GIF de perfil e/ou dados da party (nome e ícone) em tempo real
   const handleOpenEditName = () => {
     setEditingNameInput(username);
+    setEditingAvatarInput(userAvatar);
+    setEditingAvatarError('');
     setEditingRoomNameInput(roomState?.roomName || '');
+    setEditingRoomDescriptionInput(roomState?.roomDescription || '');
     setEditingRoomIconInput(roomState?.roomIcon || '');
     setEditingModalFocus('name');
     setIsEditingModalOpen(true);
@@ -4831,11 +4895,39 @@ export default function App() {
 
   const handleOpenEditRoomName = () => {
     setEditingNameInput(username);
+    setEditingAvatarInput(userAvatar);
+    setEditingAvatarError('');
     setEditingRoomNameInput(roomState?.roomName || '');
     setEditingRoomDescriptionInput(roomState?.roomDescription || '');
     setEditingRoomIconInput(roomState?.roomIcon || '');
     setEditingModalFocus('room');
     setIsEditingModalOpen(true);
+  };
+
+  const handleEditModalAvatarFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const isGif = isGifFile(file);
+    if (!file.type.startsWith('image/') && !isGif) {
+      setEditingAvatarError('Escolha um arquivo de imagem ou GIF válido.');
+      return;
+    }
+    try {
+      if (isGif) {
+        const gifDataUrl = await readGifAvatarDataUrl(file);
+        setEditingAvatarInput(gifDataUrl);
+      } else {
+        if (file.size > MAX_AVATAR_FILE_BYTES) {
+          setEditingAvatarError('A imagem original deve ter até 5 MB.');
+          return;
+        }
+        setEditingAvatarInput(await compressAvatarImage(file));
+      }
+      setEditingAvatarError('');
+    } catch (error) {
+      setEditingAvatarError(error.message || 'Não foi possível usar essa imagem.');
+    }
   };
 
   const handleConfirmEditModal = (e) => {
@@ -4844,22 +4936,39 @@ export default function App() {
     const cleanRoomName = editingRoomNameInput.trim().slice(0, 50);
     const cleanRoomDescription = editingRoomDescriptionInput.trim().slice(0, 140);
     const cleanUserName = editingNameInput.trim().slice(0, 32);
+    const cleanUserAvatar = editingAvatarInput || userAvatar;
     const cleanRoomIcon = editingRoomIconInput || null;
 
     const oldRoomName = roomState?.roomName || '';
     const oldRoomDescription = roomState?.roomDescription || '';
     const oldRoomIcon = roomState?.roomIcon || null;
     const oldUserName = username;
+    const oldUserAvatar = userAvatar;
 
     const roomNameChanged = cleanRoomName && cleanRoomName !== oldRoomName;
     const roomDescriptionChanged = cleanRoomDescription !== oldRoomDescription;
     const roomIconChanged = cleanRoomIcon !== oldRoomIcon;
     const roomChanged = roomNameChanged || roomDescriptionChanged || roomIconChanged;
     const userChanged = cleanUserName && cleanUserName !== oldUserName;
+    const avatarChanged = cleanUserAvatar && cleanUserAvatar !== oldUserAvatar;
 
-    if (!roomChanged && !userChanged) {
+    if (!roomChanged && !userChanged && !avatarChanged) {
       setIsEditingModalOpen(false);
       return;
+    }
+
+    if (avatarChanged) {
+      handleAvatarChange(cleanUserAvatar);
+      const avatarAction = {
+        type: 'UPDATE_AVATAR',
+        userId,
+        avatar: cleanUserAvatar
+      };
+      if (isCoordinatorRef.current) {
+        handleHostProcessGuestAction(avatarAction);
+      } else {
+        syncServiceRef.current?.sendAction(avatarAction);
+      }
     }
 
     if (userChanged) {
@@ -5034,11 +5143,18 @@ export default function App() {
 
           {/* Preview do Perfil Fofo Aleatório do Usuário */}
           <div className="flex items-center gap-3 p-3 rounded-2xl bg-zinc-950/80 border border-zinc-800/90 mb-5">
-            <img
-              src={userAvatar}
-              alt="Seu Avatar"
-              className="w-12 h-12 rounded-full border-2 border-red-500/60 shadow-md shrink-0 bg-zinc-800"
-            />
+            <div className="relative shrink-0">
+              <img
+                src={userAvatar}
+                alt="Seu Avatar"
+                className="w-12 h-12 rounded-full border-2 border-red-500/60 shadow-md object-cover bg-zinc-800"
+              />
+              {isGifAvatar(userAvatar) && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1 py-0.2 rounded bg-red-600 text-[8px] font-extrabold uppercase tracking-wider text-white shadow">
+                  GIF
+                </span>
+              )}
+            </div>
             <div className="flex-1 min-w-0">
               <span className="text-[11px] uppercase tracking-wider text-red-400 font-bold block">
                 Seu perfil na Festa
@@ -5066,11 +5182,11 @@ export default function App() {
               type="button"
               onClick={() => avatarInputRef.current?.click()}
               className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
-              title="Anexar avatar do computador"
+              title="Anexar foto ou GIF animado do computador"
             >
               <ImagePlus className="w-4 h-4" />
             </button>
-            <input ref={avatarInputRef} type="file" accept="image/*" onChange={handleAvatarFileChange} className="hidden" />
+            <input ref={avatarInputRef} type="file" accept="image/gif,image/*" onChange={handleAvatarFileChange} className="hidden" />
           </div>
           <p className="-mt-3 mb-3 px-1 text-[11px] text-zinc-400">
             Você também pode alterar seu nome e avatar a qualquer momento dentro da sala.
@@ -6959,8 +7075,60 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Seção 2: Apelido do Usuário */}
+              {/* Seção 2: Foto / GIF e Apelido do Usuário */}
               <div className="mb-3">
+                <label className="block text-xs font-semibold text-zinc-300 mb-2">
+                  Sua Foto ou GIF de Perfil
+                </label>
+                <div className="flex items-center gap-2.5 mb-2.5">
+                  <div className="relative shrink-0">
+                    <img
+                      src={editingAvatarInput || userAvatar}
+                      alt="Seu Avatar"
+                      className="w-11 h-11 rounded-full bg-zinc-800 object-cover border-2 border-red-500/50 shadow-md"
+                    />
+                    {isGifAvatar(editingAvatarInput || userAvatar) && (
+                      <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1 py-0.2 rounded bg-red-600 text-[8px] font-extrabold uppercase tracking-wider text-white shadow">
+                        GIF
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAvatarInput(getRandomCuteAvatar('party_' + Math.random().toString(36).substring(2, 10)));
+                        setEditingAvatarError('');
+                      }}
+                      className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition cursor-pointer"
+                      title="Gerar outro avatar fofo"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editUserAvatarFileInputRef.current?.click()}
+                      className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
+                      title="Carregar foto ou GIF animado do computador"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>Foto / GIF</span>
+                    </button>
+                    <input
+                      ref={editUserAvatarFileInputRef}
+                      type="file"
+                      accept="image/gif,image/*"
+                      onChange={handleEditModalAvatarFileChange}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] text-zinc-500 mb-2">
+                  GIFs animados (até 180 KB) ficam em reprodução contínua para todos na party.
+                </p>
+                {editingAvatarError && (
+                  <p className="text-[11px] text-red-400 mb-2">{editingAvatarError}</p>
+                )}
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5 flex items-center justify-between">
                   <span>Seu Apelido</span>
                   <span className="text-[10px] text-zinc-500 font-mono">{editingNameInput.length}/32</span>
@@ -7021,6 +7189,7 @@ export default function App() {
                   disabled={
                     (!editingNameInput.trim() && !editingRoomNameInput.trim()) ||
                     (editingNameInput.trim() === username &&
+                      editingAvatarInput === userAvatar &&
                       editingRoomNameInput.trim() === (roomState?.roomName || '') &&
                       editingRoomDescriptionInput.trim() === (roomState?.roomDescription || '') &&
                       editingRoomIconInput === (roomState?.roomIcon || ''))
