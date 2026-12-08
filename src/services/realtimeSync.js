@@ -29,7 +29,7 @@ function getTopicPrefix(roomId) {
  * qualquer um deles. O broker encontrado é devolvido para que o convidado envie
  * suas ações ao mesmo lugar que o anfitrião está ouvindo.
  */
-export async function lookupRoomState(roomId, timeoutMs = 5000) {
+export async function lookupRoomState(roomId, timeoutMs = 8000) {
   const cleanId = normalizeRoomCode(roomId);
   if (!cleanId) return null;
 
@@ -124,7 +124,7 @@ export async function lookupRoomState(roomId, timeoutMs = 5000) {
 
         client.connect({
           useSSL: true,
-          timeout: 4,
+          timeout: 7,
           onSuccess: () => {
             if (!finished) {
               client.subscribe(stateTopic, {

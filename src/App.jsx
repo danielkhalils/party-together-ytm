@@ -2610,6 +2610,7 @@ export default function App() {
 
   useEffect(() => {
     if (!inRoom || !isCoordinator) return;
+    let lastRetainedRefreshAt = Date.now();
     const presenceSweep = setInterval(() => {
       const current = roomStateRef.current;
       if (!current) return;
@@ -2627,6 +2628,7 @@ export default function App() {
         const nextScores = membersChanged
           ? resetPartyScores(pruned.partyScores, removedIds)
           : pruned.partyScores;
+        lastRetainedRefreshAt = now;
         broadcastRoomState({
           ...current,
           members: nextMembers,
@@ -2634,6 +2636,10 @@ export default function App() {
           partyScoresResetAt: pruned.partyScoresResetAt,
           playback: reconcileSkipVotes(current.playback, nextMembers)
         });
+      } else if (now - lastRetainedRefreshAt >= 60000) {
+        // Mantém o estado retido no broker MQTT sempre ativo sem re-renderizar a UI
+        lastRetainedRefreshAt = now;
+        syncServiceRef.current?.broadcastState(current);
       }
     }, 10000);
     return () => {
