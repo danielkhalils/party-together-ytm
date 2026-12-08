@@ -4300,9 +4300,6 @@ export default function App() {
 
       const updatedRoom = ensureMemberChatColors(ensureRoomPlaylist({
         ...foundRoom,
-        chat: shouldClearReturnedCache ? [] : foundRoom.chat,
-        queue: shouldClearReturnedCache ? [] : foundRoom.queue,
-        playlist: shouldClearReturnedCache ? [] : foundRoom.playlist,
         partyScores: nextPartyScores,
         partyScoresResetAt: prunedScores.partyScoresResetAt,
         members: updatedMembers,
@@ -4318,12 +4315,8 @@ export default function App() {
         localStorage.setItem(`party_room_${cleanCode}`, JSON.stringify(updatedRoom));
       } catch {}
 
-      if (wasPreviouslyExited) {
-        if (isAdmin) {
-          syncServiceRef.current?.broadcastState?.(updatedRoom);
-        } else {
-          syncServiceRef.current?.sendAction?.({ type: 'USER_RETURNED_CLEAR_CACHE', userId });
-        }
+      if (wasPreviouslyExited && isAdmin) {
+        syncServiceRef.current?.broadcastState?.(updatedRoom);
       }
 
       setRoomState(updatedRoom);
