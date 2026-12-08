@@ -2885,11 +2885,9 @@ export default function App() {
       });
     } else if (action.type === 'USER_HEARTBEAT') {
       const members = currentRoom.members || [];
-      if (!members.some((member) => member.id === action.userId)) return;
-      broadcastRoomState({
-        ...currentRoom,
-        members: members.map((member) => member.id === action.userId ? { ...member, lastSeen: Date.now() } : member)
-      });
+      const target = members.find((member) => member.id === action.userId);
+      if (!target) return;
+      target.lastSeen = Date.now();
     } else if (action.type === 'REMOVE_TRACK') {
       const item = (currentRoom.queue || []).find((track) => track.id === action.itemId);
       if (!item || (action.senderId !== currentRoom.hostId && item.addedById !== action.senderId)) return;
@@ -6326,7 +6324,7 @@ export default function App() {
                 ].filter(Boolean).join(' • ');
 
                 return (
-                  <div key={m.id} className="group relative flex w-14 flex-col items-center">
+                  <div key={m.id} className="group relative flex w-20 flex-col items-center">
                     <button
                       type="button"
                       onClick={() => (isSelf ? handleOpenEditName() : handleMentionUserInChat(m.name))}
@@ -6343,6 +6341,8 @@ export default function App() {
                       <img
                         src={m.avatar || getRandomCuteAvatar(m.name)}
                         alt={m.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-11 h-11 rounded-full bg-zinc-800 object-cover"
                       />
                       <span
@@ -6359,7 +6359,7 @@ export default function App() {
                       )}
                     </button>
                     <span
-                      className={`mt-1.5 w-full truncate text-center text-[11px] font-semibold leading-tight ${
+                      className={`mt-1.5 w-full break-words whitespace-normal text-center text-[11px] font-semibold leading-tight ${
                         isKing
                           ? 'text-amber-300'
                           : isSelf
