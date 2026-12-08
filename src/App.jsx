@@ -2206,14 +2206,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (theme === 'light') {
+    if (inRoom && theme === 'light') {
       document.documentElement.classList.add('light');
       document.documentElement.classList.remove('dark');
     } else {
       document.documentElement.classList.add('dark');
       document.documentElement.classList.remove('light');
     }
-  }, [theme]);
+  }, [theme, inRoom]);
 
   const handleInstallApp = async () => {
     if (!installPrompt) {
