@@ -1257,7 +1257,9 @@ function isGifFile(file) {
 }
 
 function isGifAvatar(value) {
-  return typeof value === 'string' && value.startsWith('data:image/gif');
+  if (typeof value !== 'string') return false;
+  const lower = value.toLowerCase();
+  return lower.startsWith('data:image/gif') || /\.gif(\?|#|$)/i.test(lower) || lower.includes('tenor.com') || lower.includes('giphy.com');
 }
 
 function isAvatarDataWithinLimit(value) {
@@ -2139,18 +2141,32 @@ export default function App() {
     setShowAvatarTenorModal(true);
   }, []);
 
-  const handleSelectAvatarTenorGif = useCallback((overrideUrl) => {
-    const rawUrl = typeof overrideUrl === 'string' ? overrideUrl : gifInput;
-    const normalized = normalizeTenorGifUrl(rawUrl || '');
-    if (!normalized || normalized.kind !== 'image' || !normalized.url) {
-      setAvatarTenorError('Selecione um GIF válido do Tenor ou cole um link direto.');
+  const handleSelectAvatarTenorGif = useCallback((selectedGif) => {
+    let rawUrl = '';
+    if (typeof selectedGif === 'string') {
+      rawUrl = selectedGif;
+    } else if (selectedGif && typeof selectedGif === 'object') {
+      rawUrl = selectedGif.url || selectedGif.previewUrl || '';
+    } else {
+      rawUrl = gifInput;
+    }
+    const trimmed = String(rawUrl || '').trim();
+    const tenorNormalized = normalizeTenorGifUrl(trimmed);
+    let finalUrl = '';
+    if (tenorNormalized?.kind === 'image' && tenorNormalized.url) {
+      finalUrl = tenorNormalized.url;
+    } else if (/^https?:\/\/\S+$/i.test(trimmed)) {
+      finalUrl = trimmed;
+    }
+    if (!finalUrl) {
+      setAvatarTenorError('Selecione um GIF ou cole um link válido (https://...).');
       return;
     }
     if (avatarTenorTarget === 'lobby') {
-      handleAvatarChange(normalized.url);
+      handleAvatarChange(finalUrl);
       setErrorMsg('');
     } else {
-      setEditingAvatarInput(normalized.url);
+      setEditingAvatarInput(finalUrl);
       setEditingAvatarError('');
     }
     setGifInput('');
@@ -6303,7 +6319,7 @@ export default function App() {
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> online
               </span>
             </h4>
-            <div className="flex-1 min-h-0 overflow-y-auto py-1 flex flex-wrap content-start items-center gap-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 flex flex-wrap content-start items-start gap-3.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {(roomState.members || []).map((m) => {
                 const isSelf = m.id === userId;
                 const isKing = Boolean(partyKing && partyKing.id === m.id);
@@ -6317,13 +6333,13 @@ export default function App() {
                 ].filter(Boolean).join(' • ');
 
                 return (
-                  <div key={m.id} className="group relative flex flex-col items-center">
+                  <div key={m.id} className="group relative flex w-14 flex-col items-center">
                     <button
                       type="button"
                       onClick={() => (isSelf ? handleOpenEditName() : handleMentionUserInChat(m.name))}
                       title={tooltipText}
                       aria-label={tooltipText}
-                      className={`relative rounded-full p-0.5 transition-transform hover:scale-110 focus:outline-none cursor-pointer ${
+                      className={`relative rounded-full p-0.5 transition-transform hover:scale-105 focus:outline-none cursor-pointer ${
                         isKing
                           ? 'ring-2 ring-amber-400 shadow-lg shadow-amber-500/20'
                           : isSelf
@@ -6349,12 +6365,24 @@ export default function App() {
                         </span>
                       )}
                     </button>
+                    <span
+                      className={`mt-1.5 w-full truncate text-center text-[11px] font-semibold leading-tight ${
+                        isKing
+                          ? 'text-amber-300'
+                          : isSelf
+                            ? 'text-red-300'
+                            : 'text-zinc-300'
+                      }`}
+                      title={m.name}
+                    >
+                      {m.name}
+                    </span>
                     {isHost && m.id !== userId && (
                       <button
                         type="button"
                         title={`Remover ${m.name} da party`}
                         onClick={() => handleHostProcessGuestAction({ type: 'KICK_MEMBER', userId: m.id, senderId: userId })}
-                        className="absolute -top-1 -left-1 hidden group-hover:flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-white shadow hover:bg-red-500 cursor-pointer"
+                        className="absolute -top-1 left-0 hidden group-hover:flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-white shadow hover:bg-red-500 cursor-pointer"
                         aria-label={`Remover ${m.name} da party`}
                       >
                         <X className="w-2.5 h-2.5" />
