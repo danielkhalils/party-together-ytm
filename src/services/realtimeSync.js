@@ -34,14 +34,16 @@ export async function lookupRoomState(roomId, timeoutMs = 5000) {
   if (!cleanId) return null;
 
   // 1. Verificação instantânea no armazenamento local (mesmo navegador),
-  // ignorando caso o usuário tenha saído recentemente para evitar carregar cache desatualizado.
+  // guardando fallback caso todos tenham saído e o broker MQTT tenha expirado a mensagem retida.
+  let localFallbackRoom = null;
   try {
-    const wasExited = Boolean(localStorage.getItem(`party_exited_${cleanId}`));
-    if (!wasExited) {
-      const localRaw = localStorage.getItem(`party_room_${cleanId}`);
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        if (parsed && parsed.roomId === cleanId && !parsed.closedAt) {
+    const localRaw = localStorage.getItem(`party_room_${cleanId}`);
+    if (localRaw) {
+      const parsed = JSON.parse(localRaw);
+      if (parsed && parsed.roomId === cleanId && !parsed.closedAt) {
+        localFallbackRoom = parsed;
+        const wasExited = Boolean(localStorage.getItem(`party_exited_${cleanId}`));
+        if (!wasExited) {
           return { state: parsed, brokerIndex: null };
         }
       }
@@ -62,7 +64,7 @@ export async function lookupRoomState(roomId, timeoutMs = 5000) {
       if (!finished) {
         finished = true;
         cleanup();
-        resolve(null);
+        resolve(localFallbackRoom ? { state: localFallbackRoom, brokerIndex: null } : null);
       }
     }, timeoutMs);
 
@@ -82,7 +84,13 @@ export async function lookupRoomState(roomId, timeoutMs = 5000) {
       finished = true;
       clearTimeout(timer);
       cleanup();
-      resolve(data ? { state: data, brokerIndex } : null);
+      if (data) {
+        resolve({ state: data, brokerIndex });
+      } else if (localFallbackRoom) {
+        resolve({ state: localFallbackRoom, brokerIndex: null });
+      } else {
+        resolve(null);
+      }
     }
 
     function markLookupFailed() {

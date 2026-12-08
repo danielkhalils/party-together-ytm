@@ -27,7 +27,6 @@ import {
   MessageCircle,
   Send,
   RefreshCw,
-  UserX,
   Download,
   Bell,
   BellOff,
@@ -743,6 +742,77 @@ const PartyEffectsOverlay = React.memo(function PartyEffectsOverlay({ effects })
   );
 });
 
+let sharedPresenceAudioCtx = null;
+function playMemberPresenceSound(type = 'join') {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedPresenceAudioCtx) {
+      sharedPresenceAudioCtx = new AudioCtx();
+    }
+    if (sharedPresenceAudioCtx.state === 'suspended') {
+      sharedPresenceAudioCtx.resume().catch(() => {});
+    }
+    const ctx = sharedPresenceAudioCtx;
+    const now = ctx.currentTime;
+    const notes = type === 'leave' ? [587.33, 440.0] : [523.25, 659.25];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.2);
+    });
+  } catch {
+    // Ignore audio playback errors when autoplay is restricted
+  }
+}
+
+const ActivityToastStack = React.memo(function ActivityToastStack({ toasts, onDismiss }) {
+  if (!toasts?.length || typeof document === 'undefined') return null;
+
+  const toneStyles = {
+    join: 'border-emerald-500/50 bg-zinc-950/95 text-emerald-100',
+    leave: 'border-rose-500/50 bg-zinc-950/95 text-rose-100',
+    king: 'border-amber-400/60 bg-zinc-950/95 text-amber-100',
+    default: 'border-zinc-700/80 bg-zinc-950/95 text-zinc-100'
+  };
+
+  return createPortal(
+    <div
+      className="pointer-events-none fixed top-20 right-4 z-[96] flex max-w-sm flex-col gap-2"
+      aria-live="polite"
+    >
+      {toasts.map((toast) => (
+        <div
+          key={toast.id}
+          className={`pointer-events-auto flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-semibold shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-right-4 duration-200 ${
+            toneStyles[toast.tone] || toneStyles.default
+          }`}
+        >
+          <span className="text-base leading-none shrink-0">{toast.icon || '✨'}</span>
+          <span className="flex-1 leading-snug">{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => onDismiss?.(toast.id)}
+            className="rounded-md p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white cursor-pointer"
+            aria-label="Fechar aviso"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+    </div>,
+    document.body
+  );
+});
+
 const ChatMessageBubble = React.memo(function ChatMessageBubble({
   message,
   isAuthor,
@@ -751,12 +821,17 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
   currentUsername,
   onMentionUser,
   onEdit,
-  onDelete
+  onDelete,
+  onReact
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.text || '');
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [showReactionPicker, setShowReactionPicker] = useState(false);
   const isMentionedForMe = isMessageMentioningUser(message, currentUserId, currentUsername);
+  const reactionEntries = Object.entries(message.reactions || {}).filter(
+    ([, users]) => Array.isArray(users) && users.length > 0
+  );
 
   const handleStartEdit = () => {
     setEditDraft(message.text || '');
@@ -804,7 +879,39 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="relative flex shrink-0 items-center gap-1.5">
+          {message.senderId !== 'system' && onReact && (
+            <button
+              type="button"
+              onClick={() => setShowReactionPicker((prev) => !prev)}
+              title="Reagir com emoji"
+              className="rounded px-1.5 py-0.5 text-xs text-zinc-400 opacity-80 transition hover:bg-zinc-800 hover:text-amber-300 sm:opacity-0 sm:group-hover:opacity-100 cursor-pointer"
+              aria-label="Reagir com emoji"
+            >
+              ☺+
+            </button>
+          )}
+          {showReactionPicker && (
+            <div
+              className="absolute right-0 top-full z-20 mt-1 flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/95 px-2 py-1 shadow-2xl backdrop-blur-md"
+              onMouseLeave={() => setShowReactionPicker(false)}
+            >
+              {CHAT_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    onReact?.(message.id, emoji);
+                    setShowReactionPicker(false);
+                  }}
+                  className="rounded-full p-1 text-sm transition-transform hover:scale-125 hover:bg-zinc-800 cursor-pointer"
+                  aria-label={`Reagir com ${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
           {!isAuthor && message.senderId !== 'system' && onMentionUser && (
             <button
               type="button"
@@ -919,6 +1026,30 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
         <p className="break-words whitespace-pre-wrap text-sm text-zinc-200">
           {renderTextWithMentions(message.text, message.mentions, currentUserId)}
         </p>
+      )}
+      {reactionEntries.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          {reactionEntries.map(([emoji, users]) => {
+            const hasReacted = users.some((u) => u.id === currentUserId);
+            const names = users.map((u) => u.name || 'Alguém').join(', ');
+            return (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => onReact?.(message.id, emoji)}
+                title={`${names} reagiu com ${emoji}`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
+                  hasReacted
+                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                    : 'border-zinc-700/80 bg-zinc-900/90 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800'
+                }`}
+              >
+                <span>{emoji}</span>
+                <span className="text-[10px]">{users.length}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -1850,6 +1981,84 @@ export default function App() {
   const [isResyncingPlayer, setIsResyncingPlayer] = useState(false);
   const [syncStatusMsg, setSyncStatusMsg] = useState('');
   const [activePartyEffects, setActivePartyEffects] = useState([]);
+  const [activityToasts, setActivityToasts] = useState([]);
+  const lastShownActivityIdRef = useRef(null);
+  const prevMembersRef = useRef(null);
+
+  const dismissActivityToast = useCallback((toastId) => {
+    setActivityToasts((prev) => prev.filter((item) => item.id !== toastId));
+  }, []);
+
+  const pushActivityToast = useCallback((text, { icon = '✨', tone = 'default', durationMs = 5000 } = {}) => {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return;
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setActivityToasts((prev) => [...prev.slice(-3), { id, text: cleanText, icon, tone, createdAt: Date.now() }]);
+    window.setTimeout(() => {
+      setActivityToasts((prev) => prev.filter((item) => item.id !== id));
+    }, durationMs);
+  }, []);
+
+  // Exibe atividades da sala (que não sejam mensagens novas) como toasts personalizados
+  useEffect(() => {
+    if (!inRoom || !roomState?.lastActivity?.id) return;
+    const activity = roomState.lastActivity;
+    if (lastShownActivityIdRef.current === activity.id) return;
+    lastShownActivityIdRef.current = activity.id;
+    pushActivityToast(activity.text, { icon: activity.icon || '✨', tone: activity.tone || 'default' });
+  }, [inRoom, roomState?.lastActivity?.id, pushActivityToast]);
+
+  // Detecta entrada e saída de membros para exibir toast personalizado e tocar alerta sonoro
+  useEffect(() => {
+    if (!inRoom || !roomState?.roomId) {
+      prevMembersRef.current = null;
+      return;
+    }
+    const currentMembers = roomState.members || [];
+    if (prevMembersRef.current === null) {
+      prevMembersRef.current = currentMembers;
+      return;
+    }
+    const prevMembers = prevMembersRef.current;
+    const prevIds = new Set(prevMembers.map((m) => m.id));
+    const currentIds = new Set(currentMembers.map((m) => m.id));
+
+    const joined = currentMembers.filter((m) => !prevIds.has(m.id) && m.id !== userId);
+    const left = prevMembers.filter((m) => !currentIds.has(m.id) && m.id !== userId);
+
+    if (joined.length > 0) {
+      joined.forEach((member) => {
+        pushActivityToast(`${member.name || 'Alguém'} entrou na sala!`, { icon: '👋', tone: 'join' });
+      });
+      playMemberPresenceSound('join');
+    }
+    if (left.length > 0) {
+      left.forEach((member) => {
+        pushActivityToast(`${member.name || 'Alguém'} saiu da sala.`, { icon: '🚪', tone: 'leave' });
+      });
+      playMemberPresenceSound('leave');
+    }
+
+    prevMembersRef.current = currentMembers;
+  }, [inRoom, roomState?.roomId, roomState?.members, userId, pushActivityToast]);
+
+  // A cada 30 minutos, anuncia o Rei do Chat/Party como um toast (sem poluir o chat)
+  useEffect(() => {
+    if (!inRoom || !roomState?.roomId) return;
+    const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+    const kingToastTimer = setInterval(() => {
+      const currentRoom = roomStateRef.current;
+      if (!currentRoom || currentRoom.closedAt) return;
+      const king = getPartyKing(currentRoom);
+      if (king && king.score > 0) {
+        pushActivityToast(
+          `${king.name} é o Rei do Chat com ${king.score} pts!`,
+          { icon: '👑', tone: 'king', durationMs: 7000 }
+        );
+      }
+    }, THIRTY_MINUTES_MS);
+    return () => clearInterval(kingToastTimer);
+  }, [inRoom, roomState?.roomId, pushActivityToast]);
   const [effectCooldown, setEffectCooldown] = useState(false);
 
   // Estados da Busca (Inicia VAZIA a critério do usuário)
@@ -1882,6 +2091,9 @@ export default function App() {
   const [isSendingGif, setIsSendingGif] = useState(false);
   const [chatError, setChatError] = useState('');
   const [showGifInput, setShowGifInput] = useState(false);
+  const [showAvatarTenorModal, setShowAvatarTenorModal] = useState(false);
+  const [avatarTenorTarget, setAvatarTenorTarget] = useState('edit');
+  const [avatarTenorError, setAvatarTenorError] = useState('');
   const [showNews, setShowNews] = useState(false);
   const [isAutoNewsOpen, setIsAutoNewsOpen] = useState(false);
   const [seenNewsVersion, setSeenNewsVersion] = useState(() => {
@@ -1915,6 +2127,36 @@ export default function App() {
     setShowNews(true);
   }, [inRoom, hasUnseenNews]);
   const closeTenorGifModal = useCallback(() => setShowGifInput(false), []);
+  const closeAvatarTenorModal = useCallback(() => {
+    setShowAvatarTenorModal(false);
+    setAvatarTenorError('');
+  }, []);
+
+  const handleOpenAvatarTenorModal = useCallback((target = 'edit') => {
+    setAvatarTenorTarget(target);
+    setAvatarTenorError('');
+    setGifInput('');
+    setShowAvatarTenorModal(true);
+  }, []);
+
+  const handleSelectAvatarTenorGif = useCallback((overrideUrl) => {
+    const rawUrl = typeof overrideUrl === 'string' ? overrideUrl : gifInput;
+    const normalized = normalizeTenorGifUrl(rawUrl || '');
+    if (!normalized || normalized.kind !== 'image' || !normalized.url) {
+      setAvatarTenorError('Selecione um GIF válido do Tenor ou cole um link direto.');
+      return;
+    }
+    if (avatarTenorTarget === 'lobby') {
+      handleAvatarChange(normalized.url);
+      setErrorMsg('');
+    } else {
+      setEditingAvatarInput(normalized.url);
+      setEditingAvatarError('');
+    }
+    setGifInput('');
+    setAvatarTenorError('');
+    setShowAvatarTenorModal(false);
+  }, [avatarTenorTarget, gifInput]);
   const chatMessagesContainerRef = useRef(null);
   const chatEndRef = useRef(null);
   const chatInputRef = useRef(null);
@@ -2306,19 +2548,16 @@ export default function App() {
     const updatedHistory = leavingMember
       ? upsertMemberHistory(currentRoom.memberHistory || [], leavingMember)
       : (currentRoom.memberHistory || []);
-    const shouldClear = updatedMembers.length === 0;
+    const isEmpty = updatedMembers.length === 0;
 
     return {
       ...currentRoom,
       members: updatedMembers,
       memberHistory: updatedHistory,
-      partyScores: shouldClear ? {} : resetPartyScores(currentRoom.partyScores, idsToRemove),
-      partyScoresResetAt: shouldClear ? Date.now() : getPartyScoresResetAt(currentRoom),
-      chat: shouldClear ? [] : currentRoom.chat,
-      queue: shouldClear ? [] : currentRoom.queue,
-      playlist: shouldClear ? [] : currentRoom.playlist,
-      playback: shouldClear
-        ? { ...INITIAL_PLAYBACK_STATE, updatedAt: Date.now() }
+      partyScores: resetPartyScores(currentRoom.partyScores, idsToRemove),
+      partyScoresResetAt: getPartyScoresResetAt(currentRoom),
+      playback: isEmpty
+        ? { ...(currentRoom.playback || INITIAL_PLAYBACK_STATE), isPlaying: false, updatedAt: Date.now() }
         : reconcileSkipVotes(currentRoom.playback, updatedMembers)
     };
   };
@@ -2338,7 +2577,6 @@ export default function App() {
         const cleanId = normalizeRoomCode(currentRoom.roomId);
         broadcastRoomState(buildCoordinatorLeaveRoomState(currentRoom, userId, isHostRef.current));
         try {
-          localStorage.removeItem(`party_room_${cleanId}`);
           localStorage.setItem(`party_exited_${cleanId}`, String(Date.now()));
         } catch {}
       } else {
@@ -2398,31 +2636,16 @@ export default function App() {
     };
 
     if (pruned.cycleExpired && pruned.wasReset && !newState.closedAt) {
-      const resetMessage = {
-        id: `sys_score_reset_${now}_${Math.random().toString(36).slice(2, 6)}`,
-        senderId: 'system',
-        senderName: 'Party Together',
-        type: 'text',
-        text: '⏱️ A pontuação da party foi zerada automaticamente (ciclo de 6 horas).',
-        createdAt: now
-      };
       finalState = {
         ...finalState,
-        chat: [...(finalState.chat || []), resetMessage].slice(-MAX_CHAT_MESSAGES)
+        lastActivity: {
+          id: `act_score_reset_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          icon: '⏱️',
+          tone: 'default',
+          text: 'A pontuação da party foi zerada automaticamente (ciclo de 6 horas).',
+          createdAt: now
+        }
       };
-    }
-
-    if (prevRoom && prevRoom.roomId === finalState.roomId && !finalState.closedAt) {
-      const prevKing = getPartyKing(prevRoom);
-      const nextRanking = getPartyRanking(finalState);
-      const nextKing = nextRanking[0] || null;
-      if (nextKing && nextKing.id !== prevKing?.id) {
-        const kingMessage = buildNewPartyKingMessage(nextKing, nextRanking);
-        finalState = {
-          ...finalState,
-          chat: [...(finalState.chat || []), kingMessage].slice(-MAX_CHAT_MESSAGES)
-        };
-      }
     }
 
     const nextVersion = Math.max(
@@ -2691,17 +2914,16 @@ export default function App() {
           };
         })
       };
-      const chatMessages = [...(currentRoom.chat || []), {
-        id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        senderId: 'system',
-        senderName: 'Party Together',
-        type: 'text',
-        text: `📊 ${creatorName} criou uma enquete para mudar o tema da party! Vote no topo do chat.`
-      }].slice(-MAX_CHAT_MESSAGES);
       broadcastRoomState({
         ...currentRoom,
         themePoll: poll,
-        chat: chatMessages,
+        lastActivity: {
+          id: `act_poll_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          icon: '📊',
+          tone: 'default',
+          text: `${creatorName} criou uma enquete para mudar o tema da party!`,
+          createdAt: Date.now()
+        },
         partyScores: incrementPartyScore(currentRoom, action.senderId, PARTY_SCORE_POINTS.CREATE_POLL, 'votes')
       });
     } else if (action.type === 'VOTE_THEME_POLL') {
@@ -2728,19 +2950,18 @@ export default function App() {
       if (action.senderId !== currentRoom.hostId || !currentRoom.themePoll) return;
       const chosen = (currentRoom.themePoll.options || []).find((opt) => opt.id === action.optionId);
       if (!chosen) return;
-      const chatMessages = [...(currentRoom.chat || []), {
-        id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        senderId: 'system',
-        senderName: 'Party Together',
-        type: 'text',
-        text: `🎉 O tema da party foi atualizado para "${chosen.label}" com base na enquete!`
-      }].slice(-MAX_CHAT_MESSAGES);
       broadcastRoomState({
         ...currentRoom,
         roomName: chosen.label,
         roomDescription: chosen.description || currentRoom.roomDescription || '',
         themePoll: null,
-        chat: chatMessages
+        lastActivity: {
+          id: `act_theme_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          icon: '🎉',
+          tone: 'default',
+          text: `O tema da party foi atualizado para "${chosen.label}"!`,
+          createdAt: Date.now()
+        }
       });
     } else if (action.type === 'CLOSE_THEME_POLL') {
       if (!currentRoom.themePoll) return;
@@ -2771,6 +2992,21 @@ export default function App() {
     } else if (action.type === 'CHAT_MESSAGE') {
       const message = action.message;
       if (!message?.senderId) return;
+      if (message.senderId === 'system') {
+        const sysText = String(message.text || '').trim();
+        if (!sysText) return;
+        broadcastRoomState({
+          ...currentRoom,
+          lastActivity: {
+            id: message.id || `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            icon: '✨',
+            tone: 'default',
+            text: sysText,
+            createdAt: Date.now()
+          }
+        });
+        return;
+      }
       const isGif = message.type === 'gif';
       const tenorGif = isGif ? normalizeTenorGifUrl(message.gifUrl || '') : null;
       const text = String(message.text || '').trim().slice(0, MAX_CHAT_CHARACTERS);
@@ -2812,6 +3048,33 @@ export default function App() {
           mentions: extractMentionsFromText(cleanText, currentRoom.members || []),
           editedAt: Date.now()
         };
+      });
+      if (changed) {
+        broadcastRoomState({ ...currentRoom, chat: updatedChat });
+      }
+    } else if (action.type === 'REACT_CHAT_MESSAGE') {
+      if (!action.messageId || !action.emoji || !action.userId) return;
+      let changed = false;
+      const reactorName = String(
+        (currentRoom.members || []).find((m) => m.id === action.userId)?.name || action.userName || 'Convidado'
+      ).slice(0, 32);
+      const updatedChat = (currentRoom.chat || []).map((msg) => {
+        if (msg.id !== action.messageId) return msg;
+        changed = true;
+        const prevReactions = { ...(msg.reactions || {}) };
+        const currentList = Array.isArray(prevReactions[action.emoji]) ? [...prevReactions[action.emoji]] : [];
+        const existingIdx = currentList.findIndex((u) => u.id === action.userId);
+        if (existingIdx >= 0) {
+          currentList.splice(existingIdx, 1);
+        } else {
+          currentList.push({ id: action.userId, name: reactorName });
+        }
+        if (currentList.length === 0) {
+          delete prevReactions[action.emoji];
+        } else {
+          prevReactions[action.emoji] = currentList;
+        }
+        return { ...msg, reactions: prevReactions };
       });
       if (changed) {
         broadcastRoomState({ ...currentRoom, chat: updatedChat });
@@ -2939,7 +3202,7 @@ export default function App() {
 
   useEffect(() => {
     const query = gifSearchQuery.trim();
-    if (!showGifInput || query.length < 2) {
+    if ((!showGifInput && !showAvatarTenorModal) || query.length < 2) {
       setGifResults([]);
       setIsSearchingGifs(false);
       return;
@@ -2965,7 +3228,7 @@ export default function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [gifSearchQuery, showGifInput]);
+  }, [gifSearchQuery, showGifInput, showAvatarTenorModal]);
 
   // 5. Busca automática da Letra Sincronizada (BetterLyrics style via LRCLIB) sempre que a música muda
   useEffect(() => {
@@ -3897,13 +4160,6 @@ export default function App() {
       const cleanCode = normalizeRoomCode(roomCodeInput);
       const wasPreviouslyExited = Boolean(localStorage.getItem(`party_exited_${cleanCode}`));
 
-      // Se o usuário saiu anteriormente desta party, limpa cache local prévio antes de consultar
-      if (wasPreviouslyExited) {
-        try {
-          localStorage.removeItem(`party_room_${cleanCode}`);
-        } catch {}
-      }
-
       const lookupResult = await lookupRoomState(cleanCode);
 
       if (!lookupResult) {
@@ -3913,20 +4169,10 @@ export default function App() {
       }
 
       const foundRoom = lookupResult.state;
-      const hasOtherActiveMembers = (foundRoom.members || []).some((m) => m.id !== userId);
-      const shouldClearReturnedCache = wasPreviouslyExited && !hasOtherActiveMembers;
 
-      // Se o usuário retornou a uma party vazia da qual havia saído, limpa a fila e o chat antigos;
-      // se houver outros membros ativos, mantém a festa em andamento sem interromper.
       if (wasPreviouslyExited) {
-        if (shouldClearReturnedCache) {
-          foundRoom.chat = [];
-          foundRoom.queue = [];
-          foundRoom.playlist = [];
-        }
         try {
           localStorage.removeItem(`party_exited_${cleanCode}`);
-          localStorage.removeItem(`party_room_${cleanCode}`);
         } catch {}
       }
 
@@ -4657,6 +4903,19 @@ export default function App() {
     else syncServiceRef.current?.sendAction(action);
   }, [userId]);
 
+  const handleReactChatMessage = useCallback((messageId, emoji) => {
+    if (!messageId || !emoji) return;
+    const action = {
+      type: 'REACT_CHAT_MESSAGE',
+      messageId,
+      emoji,
+      userId,
+      userName: username.trim() || 'Convidado'
+    };
+    if (isCoordinatorRef.current) handleHostProcessGuestAction(action);
+    else syncServiceRef.current?.sendAction(action);
+  }, [userId, username]);
+
   const handleTriggerPartyEffect = (effectType) => {
     const now = Date.now();
     if (now - lastEffectTriggeredAtRef.current < 2500) return;
@@ -4740,9 +4999,7 @@ export default function App() {
       };
       try {
         localStorage.setItem('party_last_room', JSON.stringify(lastInfo));
-        // Remove cache local da sala para garantir que o chat e fila sejam renovados ao retornar
-        localStorage.removeItem(`party_room_${cleanId}`);
-        // Registra que o usuário saiu da sala para evitar qualquer cache residual
+        // Registra que o usuário saiu da sala para consultar estado remoto primeiro ao retornar
         localStorage.setItem(`party_exited_${cleanId}`, String(Date.now()));
       } catch {}
       setLastRoomInfo(lastInfo);
@@ -4750,11 +5007,7 @@ export default function App() {
 
     if (isCoordinatorRef.current && currentRoom) {
       // O admin (ou coordenador temporário) sai da sala, mas a sala permanece ativa para os membros ou para reentrar
-      const cleanId = normalizeRoomCode(currentRoom.roomId);
       broadcastRoomState(buildCoordinatorLeaveRoomState(currentRoom, userId, isHostRef.current));
-      try {
-        localStorage.removeItem(`party_room_${cleanId}`);
-      } catch {}
     } else {
       syncServiceRef.current?.sendAction({ type: 'USER_LEFT', userId });
     }
@@ -4770,6 +5023,9 @@ export default function App() {
     setUnreadMentionCount(0);
     setMentionQuery(null);
     setActivePartyEffects([]);
+    setActivityToasts([]);
+    prevMembersRef.current = null;
+    lastShownActivityIdRef.current = null;
     setSyncStatusMsg('');
     lastHandledSyncNonceRef.current = 0;
     lastPlayedEffectIdRef.current = null;
@@ -5186,6 +5442,14 @@ export default function App() {
             >
               <ImagePlus className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => handleOpenAvatarTenorModal('lobby')}
+              className="px-2.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-red-300 text-[11px] font-extrabold transition cursor-pointer"
+              title="Escolher GIF de perfil pelo Tenor"
+            >
+              GIF
+            </button>
             <input ref={avatarInputRef} type="file" accept="image/gif,image/*" onChange={handleAvatarFileChange} className="hidden" />
           </div>
           <p className="-mt-3 mb-3 px-1 text-[11px] text-zinc-400">
@@ -5529,6 +5793,21 @@ export default function App() {
           </div>
           {showNews && <NewsPanel onClose={closeNewsPanel} hasUnseenNews={hasUnseenNews} isAutoNotification={isAutoNewsOpen} />}
           {showInstallHelp && <InstallHelpPanel onClose={() => setShowInstallHelp(false)} />}
+          {showAvatarTenorModal && (
+            <TenorGifModal
+              query={gifSearchQuery}
+              onQueryChange={setGifSearchQuery}
+              results={gifResults}
+              isSearching={isSearchingGifs}
+              error={avatarTenorError}
+              manualLink={gifInput}
+              onManualLinkChange={setGifInput}
+              isSending={false}
+              onChoose={handleSelectAvatarTenorGif}
+              onSendLink={() => handleSelectAvatarTenorGif()}
+              onClose={closeAvatarTenorModal}
+            />
+          )}
         </div>
       </div>
     );
@@ -5541,6 +5820,7 @@ export default function App() {
     <div className="min-h-screen lg:h-screen lg:max-h-screen bg-zinc-950 text-white flex flex-col relative overflow-x-hidden lg:overflow-hidden">
       {/* Animações de Festa Sincronizadas (Balões, Fogos, Confetes e Itens) */}
       <PartyEffectsOverlay effects={activePartyEffects} />
+      <ActivityToastStack toasts={activityToasts} onDismiss={dismissActivityToast} />
 
       {/* Capa do álbum desfocada; troca com crossfade quando a faixa muda. */}
       <AlbumBackdrop src={roomState.playback.thumbnail} theme={theme} />
@@ -6023,107 +6303,63 @@ export default function App() {
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> online
               </span>
             </h4>
-            <div className="flex-1 min-h-0 overflow-y-auto py-1 flex flex-col gap-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex-1 min-h-0 overflow-y-auto py-1 flex flex-wrap content-start items-center gap-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {(roomState.members || []).map((m) => {
                 const isSelf = m.id === userId;
                 const isKing = Boolean(partyKing && partyKing.id === m.id);
                 const memberScore = getActivePartyScore(roomState, m.id);
+                const tooltipText = [
+                  `${m.name}${isSelf ? ' (Você)' : ''}`,
+                  m.isHost ? 'Anfitrião' : null,
+                  isKing ? '👑 Rei da Festa' : null,
+                  `${memberScore} pts`,
+                  isSelf ? 'Clique para editar perfil' : 'Clique para marcar no chat'
+                ].filter(Boolean).join(' • ');
+
                 return (
-                  <div
-                    key={m.id}
-                    className={`party-member-card group relative w-full px-3 py-2 rounded-2xl text-xs sm:text-sm border flex items-center justify-between gap-2.5 shadow-sm transition-colors bg-white dark:bg-zinc-950 ${
-                      isKing
-                        ? 'border-amber-500/80 ring-1 ring-amber-400/40 text-zinc-800 dark:text-amber-100'
-                        : isSelf
-                          ? 'party-member-card-self border-red-500/60 text-red-600 dark:text-red-200'
-                          : 'border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      {/* Avatar ampliado com badge pulsante de status online */}
-                      <div className="relative shrink-0">
-                        <img
-                          src={m.avatar || getRandomCuteAvatar(m.name)}
-                          alt={m.name}
-                          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-zinc-800 object-cover border-2 shadow-sm ${
-                            isKing ? 'border-amber-400' : 'border-red-500/40'
-                          }`}
-                        />
+                  <div key={m.id} className="group relative flex flex-col items-center">
+                    <button
+                      type="button"
+                      onClick={() => (isSelf ? handleOpenEditName() : handleMentionUserInChat(m.name))}
+                      title={tooltipText}
+                      aria-label={tooltipText}
+                      className={`relative rounded-full p-0.5 transition-transform hover:scale-110 focus:outline-none cursor-pointer ${
+                        isKing
+                          ? 'ring-2 ring-amber-400 shadow-lg shadow-amber-500/20'
+                          : isSelf
+                            ? 'ring-2 ring-red-500/80'
+                            : 'ring-2 ring-zinc-700/80 hover:ring-zinc-500'
+                      }`}
+                    >
+                      <img
+                        src={m.avatar || getRandomCuteAvatar(m.name)}
+                        alt={m.name}
+                        className="w-11 h-11 rounded-full bg-zinc-800 object-cover"
+                      />
+                      <span
+                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-zinc-900 border border-emerald-300"
+                        title="Online na festa"
+                      />
+                      {(isKing || m.isHost) && (
                         <span
-                          className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-950 border border-emerald-300"
-                          title="Online na festa"
-                        />
-                      </div>
-
-                      <div className="flex flex-col min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 leading-tight min-w-0 flex-wrap">
-                          <span className="font-semibold truncate">
-                            {m.name}
-                          </span>
-                          {m.isHost && (
-                            <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" title="Anfitrião da Party" />
-                          )}
-                          {isKing && (
-                            <span
-                              className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-500 dark:text-amber-300 shrink-0"
-                              title="Rei da Festa: quem mais interagiu na party!"
-                            >
-                              👑 Rei da Festa
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          {isSelf && (
-                            <span className="text-[10px] font-bold text-red-500 dark:text-red-400 leading-none">
-                              (Você)
-                            </span>
-                          )}
-                          <span
-                            className={`text-[10px] font-mono font-semibold leading-none ${
-                              memberScore > 0
-                                ? 'text-amber-500/90 dark:text-amber-400/90'
-                                : 'text-zinc-500 dark:text-zinc-400'
-                            }`}
-                          >
-                            {memberScore} pts
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center shrink-0">
-                      {!isSelf && (
-                        <button
-                          type="button"
-                          title={`Marcar ${m.name} no chat`}
-                          onClick={() => handleMentionUserInChat(m.name)}
-                          className="text-zinc-400 hover:text-amber-500 dark:hover:text-amber-300 transition cursor-pointer px-1.5 py-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-xs font-extrabold"
-                          aria-label={`Marcar ${m.name} no chat`}
+                          className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-900 border border-amber-400/70 shadow"
+                          title={isKing ? 'Rei da Festa' : 'Anfitrião da Party'}
                         >
-                          @
-                        </button>
+                          <Crown className="w-2.5 h-2.5 text-amber-400" />
+                        </span>
                       )}
-                      {isSelf && (
-                        <button
-                          type="button"
-                          title="Alterar seu apelido nesta sala"
-                          onClick={handleOpenEditName}
-                          className="text-zinc-400 hover:text-red-500 dark:hover:text-white transition cursor-pointer p-1.5 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {isHost && m.id !== userId && (
-                        <button
-                          type="button"
-                          title={`Remover ${m.name} da party`}
-                          onClick={() => handleHostProcessGuestAction({ type: 'KICK_MEMBER', userId: m.id, senderId: userId })}
-                          className="text-zinc-400 hover:text-red-500 transition cursor-pointer p-1.5 rounded-lg hover:bg-red-500/10"
-                        >
-                          <UserX className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                    </button>
+                    {isHost && m.id !== userId && (
+                      <button
+                        type="button"
+                        title={`Remover ${m.name} da party`}
+                        onClick={() => handleHostProcessGuestAction({ type: 'KICK_MEMBER', userId: m.id, senderId: userId })}
+                        className="absolute -top-1 -left-1 hidden group-hover:flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-white shadow hover:bg-red-500 cursor-pointer"
+                        aria-label={`Remover ${m.name} da party`}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -6800,6 +7036,7 @@ export default function App() {
                         onMentionUser={handleMentionUserInChat}
                         onEdit={handleEditChatMessage}
                         onDelete={handleDeleteChatMessage}
+                        onReact={handleReactChatMessage}
                       />
                     ))
                   )}
@@ -6946,6 +7183,21 @@ export default function App() {
           onChoose={handleSendGif}
           onSendLink={() => handleSendGif()}
           onClose={closeTenorGifModal}
+        />
+      )}
+      {showAvatarTenorModal && (
+        <TenorGifModal
+          query={gifSearchQuery}
+          onQueryChange={setGifSearchQuery}
+          results={gifResults}
+          isSearching={isSearchingGifs}
+          error={avatarTenorError}
+          manualLink={gifInput}
+          onManualLinkChange={setGifInput}
+          isSending={false}
+          onChoose={handleSelectAvatarTenorGif}
+          onSendLink={() => handleSelectAvatarTenorGif()}
+          onClose={closeAvatarTenorModal}
         />
       )}
       {isEditingModalOpen && (
@@ -7113,6 +7365,14 @@ export default function App() {
                     >
                       <ImagePlus className="w-3.5 h-3.5" />
                       <span>Foto / GIF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAvatarTenorModal('edit')}
+                      className="px-2.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-red-300 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                      title="Escolher GIF animado do Tenor para foto de perfil"
+                    >
+                      <span>GIF Tenor</span>
                     </button>
                     <input
                       ref={editUserAvatarFileInputRef}
